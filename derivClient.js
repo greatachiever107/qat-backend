@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events';
 import WebSocket from 'ws';
 import { runAnalysisCycle, recordOutcome, getAccuracy } from './analysisEngine.js';
+import { onTick as mlOnTick, stop as mlStop } from './mlEngine.js';
 
 // Same endpoint we confirmed working via charts.deriv.com's own network
 // traffic — no app_id needed for anonymous public market data.
@@ -28,6 +29,9 @@ export const markets = new Map(); // symbol -> { name }
 const state = new Map(); // symbol -> { digits: [], lastPrice: null, tickCount: 0 }
 const phases = new Map(); // symbol -> { phase, remaining }
 const cycleResults = new Map(); // symbol -> latest frozen analysis result
+
+let mlSymbol = null; // symbol the ML model is currently running/training on, or null
+let lastMlResult = null;
 
 function emitStatus(status) {
   bus.emit('status', status);
@@ -192,6 +196,15 @@ function connect() {
       s.lastPrice = quote;
       s.tickCount += 1;
       bus.emit('tick', { symbol, digit, quote, tickCount: s.tickCount });
+
+      if (symbol === mlSymbol) {
+        mlOnTick(symbol, digit)
+          .then((result) => {
+            lastMlResult = result;
+            bus.emit('ml', result);
+          })
+          .catch((err) => console.error('[ml] training step failed', err));
+      }
     }
   });
 
@@ -212,4 +225,22 @@ function connect() {
 
 export function start() {
   connect();
+}
+
+export function startMlTracking(symbol) {
+  if (!markets.has(symbol)) return false;
+  if (mlSymbol && mlSymbol !== symbol) mlStop(mlSymbol);
+  mlSymbol = symbol;
+  lastMlResult = null;
+  return true;
+}
+
+export function stopMlTracking() {
+  if (mlSymbol) mlStop(mlSymbol);
+  mlSymbol = null;
+  lastMlResult = null;
+}
+
+export function getMlState() {
+  return { symbol: mlSymbol, lastResult: lastMlResult };
 }

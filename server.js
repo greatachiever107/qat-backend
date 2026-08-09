@@ -1,7 +1,15 @@
 import express from 'express';
 import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
-import { bus, start, getAllSnapshots, markets } from './derivClient.js';
+import {
+  bus,
+  start,
+  getAllSnapshots,
+  markets,
+  startMlTracking,
+  stopMlTracking,
+  getMlState,
+} from './derivClient.js';
 
 const PORT = process.env.PORT || 3001;
 
@@ -28,6 +36,24 @@ wss.on('connection', (client) => {
   // Send full current state immediately so a new client doesn't have to
   // wait for the next tick/cycle to see something.
   client.send(JSON.stringify({ type: 'snapshot', markets: getAllSnapshots() }));
+  client.send(JSON.stringify({ type: 'mlState', ...getMlState() }));
+
+  client.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch (e) {
+      return;
+    }
+
+    if (msg.type === 'ml:start' && typeof msg.symbol === 'string') {
+      const ok = startMlTracking(msg.symbol);
+      if (ok) broadcast({ type: 'mlState', ...getMlState() });
+    } else if (msg.type === 'ml:stop') {
+      stopMlTracking();
+      broadcast({ type: 'mlState', ...getMlState() });
+    }
+  });
 
   client.on('close', () => {
     console.log('[server] client disconnected, total:', wss.clients.size);
@@ -40,6 +66,7 @@ bus.on('tick', (payload) => broadcast({ type: 'tick', ...payload }));
 bus.on('cycle', (payload) => broadcast({ type: 'cycle', ...payload }));
 bus.on('phase', (payload) => broadcast({ type: 'phase', ...payload }));
 bus.on('accuracy', (payload) => broadcast({ type: 'accuracy', ...payload }));
+bus.on('ml', (result) => broadcast({ type: 'ml', result }));
 
 server.listen(PORT, () => {
   console.log(`[server] listening on port ${PORT}`);

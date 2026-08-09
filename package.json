@@ -11,6 +11,7 @@
     "dev": "node --watch server.js"
   },
   "dependencies": {
+    "@tensorflow/tfjs": "^4.22.0",
     "express": "^4.19.2",
     "ws": "^8.18.0"
   }
