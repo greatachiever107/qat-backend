@@ -1,0 +1,47 @@
+import express from 'express';
+import { createServer } from 'http';
+import { WebSocketServer } from 'ws';
+import { bus, start, getAllSnapshots, markets } from './derivClient.js';
+
+const PORT = process.env.PORT || 3001;
+
+const app = express();
+
+// Simple health check — also what Render's health-check pings
+app.get('/', (req, res) => {
+  res.json({ status: 'ok', markets: markets.size });
+});
+
+const server = createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+function broadcast(message) {
+  const payload = JSON.stringify(message);
+  wss.clients.forEach((client) => {
+    if (client.readyState === client.OPEN) client.send(payload);
+  });
+}
+
+wss.on('connection', (client) => {
+  console.log('[server] client connected, total:', wss.clients.size);
+
+  // Send full current state immediately so a new client doesn't have to
+  // wait for the next tick/cycle to see something.
+  client.send(JSON.stringify({ type: 'snapshot', markets: getAllSnapshots() }));
+
+  client.on('close', () => {
+    console.log('[server] client disconnected, total:', wss.clients.size);
+  });
+});
+
+bus.on('status', (status) => broadcast({ type: 'status', status }));
+bus.on('markets', (snapshots) => broadcast({ type: 'snapshot', markets: snapshots }));
+bus.on('tick', (payload) => broadcast({ type: 'tick', ...payload }));
+bus.on('cycle', (payload) => broadcast({ type: 'cycle', ...payload }));
+bus.on('phase', (payload) => broadcast({ type: 'phase', ...payload }));
+bus.on('accuracy', (payload) => broadcast({ type: 'accuracy', ...payload }));
+
+server.listen(PORT, () => {
+  console.log(`[server] listening on port ${PORT}`);
+  start(); // begin the single shared Deriv connection
+});
