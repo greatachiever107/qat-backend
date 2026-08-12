@@ -32,9 +32,15 @@ const cycleResults = new Map(); // symbol -> latest frozen analysis result
 
 let mlSymbol = null; // symbol the ML model is currently running/training on, or null
 let lastMlResult = null;
+let currentStatus = 'connecting';
 
 function emitStatus(status) {
+  currentStatus = status;
   bus.emit('status', status);
+}
+
+export function getStatus() {
+  return currentStatus;
 }
 
 function send(request) {

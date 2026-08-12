@@ -9,6 +9,7 @@ import {
   startMlTracking,
   stopMlTracking,
   getMlState,
+  getStatus,
 } from './derivClient.js';
 
 const PORT = process.env.PORT || 3001;
@@ -34,8 +35,12 @@ wss.on('connection', (client) => {
   console.log('[server] client connected, total:', wss.clients.size);
 
   // Send full current state immediately so a new client doesn't have to
-  // wait for the next tick/cycle to see something.
+  // wait for the next tick/cycle to see something — including the current
+  // connection status, since that only broadcasts on CHANGE otherwise, and
+  // a client connecting after the backend is already "live" would
+  // otherwise sit on its initial "connecting" default forever.
   client.send(JSON.stringify({ type: 'snapshot', markets: getAllSnapshots() }));
+  client.send(JSON.stringify({ type: 'status', status: getStatus() }));
   client.send(JSON.stringify({ type: 'mlState', ...getMlState() }));
 
   client.on('message', (raw) => {
