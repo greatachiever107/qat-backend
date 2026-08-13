@@ -28,7 +28,7 @@ const runners = new Map(); // symbol -> runner state
 function buildModel() {
   const model = tf.sequential();
   model.add(tf.layers.embedding({ inputDim: NUM_DIGITS, outputDim: 8, inputLength: SEQ_LEN }));
-  model.add(tf.layers.lstm({ units: 32, returnSequences: false }));
+  model.add(tf.layers.lstm({ units: 32, returnSequences: false, recurrentInitializer: 'glorotNormal' }));
   model.add(tf.layers.dropout({ rate: 0.1 }));
   model.add(tf.layers.dense({ units: NUM_DIGITS, activation: 'softmax' }));
   model.compile({

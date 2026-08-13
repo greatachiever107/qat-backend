@@ -13,6 +13,8 @@
   "dependencies": {
     "@tensorflow/tfjs": "^4.22.0",
     "express": "^4.19.2",
+    "ml-cart": "^2.1.1",
+    "ml-random-forest": "^2.1.0",
     "ws": "^8.18.0"
   }
 }

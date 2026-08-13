@@ -36,11 +36,11 @@ wss.on('connection', (client) => {
 
   // Send full current state immediately so a new client doesn't have to
   // wait for the next tick/cycle to see something — including the current
-  // connection status, since that only broadcasts on CHANGE otherwise, and
-  // a client connecting after the backend is already "live" would
-  // otherwise sit on its initial "connecting" default forever.
-  client.send(JSON.stringify({ type: 'snapshot', markets: getAllSnapshots() }));
+  // Deriv connection status, which otherwise only gets (re)broadcast the
+  // moment it changes and would leave a newly-opened tab stuck showing
+  // "connecting" forever if the backend was already connected beforehand.
   client.send(JSON.stringify({ type: 'status', status: getStatus() }));
+  client.send(JSON.stringify({ type: 'snapshot', markets: getAllSnapshots() }));
   client.send(JSON.stringify({ type: 'mlState', ...getMlState() }));
 
   client.on('message', (raw) => {
@@ -71,7 +71,12 @@ bus.on('tick', (payload) => broadcast({ type: 'tick', ...payload }));
 bus.on('cycle', (payload) => broadcast({ type: 'cycle', ...payload }));
 bus.on('phase', (payload) => broadcast({ type: 'phase', ...payload }));
 bus.on('accuracy', (payload) => broadcast({ type: 'accuracy', ...payload }));
+bus.on('parity', (payload) => broadcast({ type: 'parity', ...payload }));
+bus.on('parityAccuracy', (payload) => broadcast({ type: 'parityAccuracy', ...payload }));
+bus.on('parityOutcome', (payload) => broadcast({ type: 'parityOutcome', ...payload }));
 bus.on('ml', (result) => broadcast({ type: 'ml', result }));
+bus.on('classicalMl', (result) => broadcast({ type: 'classicalMl', result }));
+bus.on('ensemble', (result) => broadcast({ type: 'ensemble', result }));
 
 server.listen(PORT, () => {
   console.log(`[server] listening on port ${PORT}`);

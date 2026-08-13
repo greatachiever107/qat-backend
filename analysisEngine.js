@@ -108,7 +108,11 @@ export function runAnalysisCycle(symbol, digits) {
   const scores = combineSignals(freqVec, gapVec, markovVec, WEIGHTS);
 
   let topDigit = 0;
-  for (let d = 1; d < DIGITS; d++) if (scores[d] > scores[topDigit]) topDigit = d;
+  let bottomDigit = 0;
+  for (let d = 1; d < DIGITS; d++) {
+    if (scores[d] > scores[topDigit]) topDigit = d;
+    if (scores[d] < scores[bottomDigit]) bottomDigit = d;
+  }
 
   const entropy = shannonEntropy(freqVec);
   const { stat, pValue } = chiSquareTest(counts);
@@ -117,7 +121,8 @@ export function runAnalysisCycle(symbol, digits) {
     timestamp: Date.now(),
     symbol,
     scores,
-    topDigit, // "top-ranked digit this cycle" — not a prediction, not a guarantee
+    topDigit, // "top-ranked digit this cycle" — the Matches pick, not a prediction or guarantee
+    bottomDigit, // least-likely digit this cycle — the Differs pick (bet it WON'T land)
     entropy,
     maxEntropy: MAX_ENTROPY,
     chiSquareStat: stat,
@@ -146,6 +151,28 @@ export function recordOutcome(symbol, topDigit, actualDigit) {
 
 export function getAccuracy(symbol) {
   const log = accuracyLog.get(symbol);
+  if (!log || log.total === 0) return null;
+  return { pct: Math.round((log.correct / log.total) * 100), n: log.total };
+}
+
+// Separate tracker for Differs: a Differs bet wins whenever the actual
+// digit is NOT the picked (bottomDigit) digit. Baseline is ~90% on random
+// data — a fundamentally different bar than Matches' ~10%, so this is
+// tracked and reported independently rather than reused.
+const differsAccuracyLog = new Map(); // symbol -> { correct, total }
+
+export function recordDiffersOutcome(symbol, bottomDigit, actualDigit) {
+  let log = differsAccuracyLog.get(symbol);
+  if (!log) {
+    log = { correct: 0, total: 0 };
+    differsAccuracyLog.set(symbol, log);
+  }
+  log.total += 1;
+  if (bottomDigit !== actualDigit) log.correct += 1;
+}
+
+export function getDiffersAccuracy(symbol) {
+  const log = differsAccuracyLog.get(symbol);
   if (!log || log.total === 0) return null;
   return { pct: Math.round((log.correct / log.total) * 100), n: log.total };
 }
