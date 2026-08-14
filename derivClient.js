@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
 import WebSocket from 'ws';
 import { runAnalysisCycle, recordOutcome, getAccuracy, recordDiffersOutcome, getDiffersAccuracy } from './analysisEngine.js';
 import { runParityCycle, recordParityOutcome, getParityAccuracy, parityOf } from './evenOddEngine.js';
+import { persistParityOutcome } from './parityPersistence.js';
 import { onTick as mlOnTick, stop as mlStop } from './mlEngine.js';
 import { onTick as classicalOnTick, stop as classicalStop } from './classicalMlEngine.js';
 import { combineEnsemble, recordEnsembleOutcome, reset as ensembleReset } from './ensembleEngine.js';
@@ -230,6 +231,7 @@ function startPhaseLoop() {
           const predictedParity = prevParityResult.topParity;
           const actualParity = parityOf(actualDigit);
           recordParityOutcome(symbol, predictedParity, actualParity);
+          persistParityOutcome(symbol, predictedParity, actualParity);
           const accuracy = getParityAccuracy(symbol);
           bus.emit('parityAccuracy', { symbol, accuracy });
 
@@ -401,3 +403,5 @@ export function getMlState() {
     lastEnsembleResult,
   };
 }
+
+
