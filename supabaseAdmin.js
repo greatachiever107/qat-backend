@@ -35,6 +35,7 @@ export async function verifyToken(token) {
 }
 
 export function hasActiveSubscription(profile) {
+  if (profile?.is_admin === true) return true;
   if (profile?.subscription_status !== 'active') return false;
   // Crypto payments have no webhook to flip status back automatically
   // when access runs out, so expiry is checked here on every gate check
@@ -43,3 +44,4 @@ export function hasActiveSubscription(profile) {
   if (profile.current_period_end && new Date(profile.current_period_end) < new Date()) return false;
   return true;
 }
+
