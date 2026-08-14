@@ -66,3 +66,11 @@ For a service meant to stay connected to Deriv continuously, consider a
 paid instance type if you need it always-on — otherwise the Deriv
 connection will drop during idle periods and reconnect (harmlessly) once
 a browser wakes it back up.
+
+## Auth & billing
+
+Login, password reset, and paid subscriptions are handled here too —
+Supabase for accounts/sessions, Paystack (card + M-Pesa) and USDT (BNB
+Smart Chain) for payments. All are optional: without their env vars set,
+the server runs with no access gate at all (free/open access). Full setup
+steps: `../AUTH_BILLING_SETUP.md`.
