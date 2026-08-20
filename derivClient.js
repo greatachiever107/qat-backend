@@ -30,8 +30,10 @@ let phaseTimer = null;
 let reqIdCounter = 1;
 const pendingRequests = new Map();
 
+const PRICE_BUFFER_MAX = 100; // enough for the slow SMA in momentumEngine.js with headroom
+
 export const markets = new Map(); // symbol -> { name }
-const state = new Map(); // symbol -> { digits: [], lastPrice: null, tickCount: 0 }
+const state = new Map(); // symbol -> { digits: [], prices: [], lastPrice: null, tickCount: 0 }
 const phases = new Map(); // symbol -> { phase, remaining }
 const cycleResults = new Map(); // symbol -> latest frozen analysis result
 const parityResults = new Map(); // symbol -> latest frozen parity analysis result
@@ -116,6 +118,32 @@ export function getAllSnapshots() {
   return [...markets.keys()].map((symbol) => getSnapshot(symbol));
 }
 
+// Recent quotes for a symbol, most recent last. Used by momentumEngine.js
+// for Rise/Fall bots — kept out of getSnapshot()'s broadcast payload since
+// nothing on the frontend chart needs the raw price series today.
+export function getPriceHistory(symbol) {
+  const s = state.get(symbol);
+  return s ? s.prices.slice() : [];
+}
+
+// Current top digit-match pick, parity pick, and over/under lean for a
+// symbol in one call — the read the bot engine needs each decision cycle.
+export function getLatestSignals(symbol) {
+  const cycle = cycleResults.get(symbol) || null;
+  const parity = parityResults.get(symbol) || null;
+  let overUnder = null;
+  if (cycle) {
+    const threshold = 5;
+    let overP = 0, underP = 0;
+    cycle.scores.forEach((score, d) => {
+      if (d > threshold) overP += score;
+      else if (d < threshold) underP += score;
+    });
+    overUnder = { side: overP >= underP ? 'over' : 'under', confidence: Math.max(overP, underP), threshold };
+  }
+  return { cycle, parity, overUnder };
+}
+
 function subscribeSymbol(symbol, index) {
   setTimeout(() => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -150,7 +178,7 @@ function applyMarketList(list) {
   markets.clear();
   list.forEach(({ symbol, name }) => {
     markets.set(symbol, { name });
-    if (!state.has(symbol)) state.set(symbol, { digits: [], lastPrice: null, tickCount: 0 });
+    if (!state.has(symbol)) state.set(symbol, { digits: [], prices: [], lastPrice: null, tickCount: 0 });
     if (!phases.has(symbol)) phases.set(symbol, initialPhase());
   });
 
@@ -302,6 +330,8 @@ function connect() {
       const digit = extractLastDigit(quote);
       s.digits.push(digit);
       if (s.digits.length > MAX_BUFFER) s.digits.shift();
+      s.prices.push(Number(quote));
+      if (s.prices.length > PRICE_BUFFER_MAX) s.prices.shift();
       s.lastPrice = quote;
       s.tickCount += 1;
       bus.emit('tick', { symbol, digit, quote, tickCount: s.tickCount });

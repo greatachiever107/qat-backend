@@ -16,6 +16,9 @@ import { verifyToken, hasActiveSubscription, supabaseConfigured } from './supaba
 import { createCheckoutSession, createPortalSession, handleStripeWebhook, stripeConfigured } from './billing.js';
 import { createPaystackCheckout, cancelPaystackSubscription, handlePaystackWebhook, paystackConfigured } from './paystackBilling.js';
 import { cryptoPaymentInfo, verifyUsdtPayment, creditCryptoPayment, cryptoConfigured } from './cryptoBilling.js';
+import { saveDerivAccount, getDerivAccount, removeDerivAccount, getValidAccessToken, derivAccountsConfigured, DerivReconnectRequiredError } from './derivAccounts.js';
+import { exchangeCodeForToken, fetchAccounts, derivOAuthConfigured } from './derivOAuth.js';
+import { BOT_DEFINITIONS, bus as botBus, getRuntime, removeRuntime, startBotLoop } from './botEngine.js';
 
 const PORT = process.env.PORT || 3001;
 const FRONTEND_URL = process.env.FRONTEND_URL || null; // set this in production to restrict CORS to your deployed frontend
@@ -143,12 +146,132 @@ app.post('/api/billing/crypto/submit', async (req, res) => {
   }
 });
 
+// --- Deriv account linking (OAuth2 + PKCE) --------------------------------
+// The frontend generates a PKCE code_verifier/state, redirects the user to
+// Deriv's OAuth page, and Deriv redirects back with a `code`. The frontend
+// then POSTs that code + the original code_verifier here — the token
+// exchange itself MUST happen server-side, since a client_secret (if your
+// app has one) should never reach the browser. See derivOAuth.js.
+app.post('/api/deriv/oauth/exchange', async (req, res) => {
+  const auth = await requireAuth(req, res, { requireSubscription: true });
+  if (!auth) return;
+  const { code, codeVerifier, redirectUri } = req.body || {};
+  if (!code || !codeVerifier || !redirectUri) {
+    res.status(400).json({ error: 'code, codeVerifier, and redirectUri are required.' });
+    return;
+  }
+  try {
+    const token = await exchangeCodeForToken({ code, codeVerifier, redirectUri });
+    const accounts = await fetchAccounts(token.accessToken);
+    if (!accounts.length) {
+      res.status(400).json({ error: 'No Deriv accounts were returned for this login.' });
+      return;
+    }
+    // Prefer the demo account by default — a safer default for a freshly
+    // connected bot setup. The user can disconnect and reconnect if they
+    // specifically want their real account linked instead.
+    const chosen = accounts.find((a) => a.account_type === 'demo') || accounts[0];
+    await saveDerivAccount(auth.user.id, {
+      accountId: chosen.account_id,
+      currency: chosen.currency,
+      isVirtual: chosen.account_type === 'demo',
+      accessToken: token.accessToken,
+      refreshToken: token.refreshToken,
+      expiresAt: token.expiresAt,
+    });
+    res.json({ linked: true, account: await getDerivAccount(auth.user.id) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/deriv/account', async (req, res) => {
+  const auth = await requireAuth(req, res, { requireSubscription: true });
+  if (!auth) return;
+  try {
+    res.json({ account: await getDerivAccount(auth.user.id) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/deriv/account', async (req, res) => {
+  const auth = await requireAuth(req, res, { requireSubscription: true });
+  if (!auth) return;
+  try {
+    removeRuntime(auth.user.id); // stop any running bots and close the trading session first
+    await removeDerivAccount(auth.user.id);
+    res.json({ removed: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Bots -----------------------------------------------------------------
+app.get('/api/bots', (req, res) => {
+  res.json({ bots: BOT_DEFINITIONS });
+});
+
+app.get('/api/bots/status', async (req, res) => {
+  const auth = await requireAuth(req, res, { requireSubscription: true });
+  if (!auth) return;
+  const rt = getRuntime(auth.user.id);
+  res.json({ running: rt.getStatus() });
+});
+
+app.post('/api/bots/:id/start', async (req, res) => {
+  const auth = await requireAuth(req, res, { requireSubscription: true });
+  if (!auth) return;
+  const { stake, symbol, dailyLossLimit } = req.body || {};
+  try {
+    const account = await getDerivAccount(auth.user.id);
+    if (!account) {
+      res.status(400).json({ error: 'Connect your Deriv account before starting a bot.' });
+      return;
+    }
+    const accessToken = await getValidAccessToken(auth.user.id); // auto-refreshes if needed
+    const rt = getRuntime(auth.user.id);
+    await rt.ensureSession({ accessToken, accountId: account.accountId, isVirtual: account.isVirtual, currency: account.currency });
+    rt.startBot(req.params.id, { stake: Number(stake), symbol, dailyLossLimit: dailyLossLimit ? Number(dailyLossLimit) : 0 });
+    startBotLoop();
+    res.json({ started: true, running: rt.getStatus() });
+  } catch (err) {
+    if (err instanceof DerivReconnectRequiredError) {
+      res.status(409).json({ error: err.message, reconnectRequired: true });
+      return;
+    }
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/bots/:id/stop', async (req, res) => {
+  const auth = await requireAuth(req, res, { requireSubscription: true });
+  if (!auth) return;
+  const rt = getRuntime(auth.user.id);
+  rt.stopBot(req.params.id);
+  res.json({ stopped: true, running: rt.getStatus() });
+});
+
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
 function broadcast(message) {
   const payload = JSON.stringify(message);
   wss.clients.forEach((client) => {
+    if (client.readyState === client.OPEN) client.send(payload);
+  });
+}
+
+// userId -> Set of that user's open sockets (usually one, but a user may
+// have more than one tab open). Bot events are private to the user whose
+// bots generated them, unlike market snapshots which broadcast to everyone.
+const userClients = new Map();
+
+function sendToUser(userId, message) {
+  const set = userClients.get(userId);
+  if (!set) return;
+  const payload = JSON.stringify(message);
+  set.forEach((client) => {
     if (client.readyState === client.OPEN) client.send(payload);
   });
 }
@@ -165,6 +288,7 @@ wss.on('connection', async (client, req) => {
   // connection, never crash the process — a crash here would drop every
   // other already-connected client and kill the shared Deriv connection
   // for everyone over one bad request.
+  let userId = null;
   if (supabaseConfigured) {
     try {
       const { searchParams } = new URL(req.url, 'http://internal');
@@ -175,6 +299,11 @@ wss.on('connection', async (client, req) => {
         client.close(4001, 'Unauthorized — sign in with an active subscription.');
         return;
       }
+      userId = auth.user.id;
+      client.userId = userId;
+      let set = userClients.get(userId);
+      if (!set) { set = new Set(); userClients.set(userId, set); }
+      set.add(client);
     } catch (err) {
       console.error('[server] WS auth check failed', err.message);
       client.close(4001, 'Unauthorized — could not verify session.');
@@ -212,8 +341,20 @@ wss.on('connection', async (client, req) => {
 
   client.on('close', () => {
     console.log('[server] client disconnected, total:', wss.clients.size);
+    if (client.userId) {
+      const set = userClients.get(client.userId);
+      if (set) {
+        set.delete(client);
+        if (set.size === 0) userClients.delete(client.userId);
+      }
+    }
   });
 });
+
+botBus.on('tradePlaced', (payload) => sendToUser(payload.userId, { type: 'bot:tradePlaced', ...payload }));
+botBus.on('trade', (payload) => sendToUser(payload.userId, { type: 'bot:trade', ...payload }));
+botBus.on('botError', (payload) => sendToUser(payload.userId, { type: 'bot:error', ...payload }));
+botBus.on('botPaused', (payload) => sendToUser(payload.userId, { type: 'bot:paused', ...payload }));
 
 bus.on('status', (status) => broadcast({ type: 'status', status }));
 bus.on('markets', (snapshots) => broadcast({ type: 'snapshot', markets: snapshots }));
@@ -234,5 +375,6 @@ server.listen(PORT, () => {
   if (!stripeConfigured) console.warn('[server] Stripe is not configured — /api/billing/checkout (Stripe) will error until it is.');
   if (!paystackConfigured) console.warn('[server] Paystack is not configured — /api/billing/paystack/* will error until it is. See AUTH_BILLING_SETUP.md.');
   if (!cryptoConfigured) console.warn('[server] Crypto payment is not configured — /api/billing/crypto/* will error until it is. See AUTH_BILLING_SETUP.md.');
+  if (!derivAccountsConfigured || !derivOAuthConfigured) console.warn('[server] Deriv account linking is not configured — set DERIV_APP_ID and DERIV_TOKEN_ENCRYPTION_KEY. See BOTS_SETUP.md.');
   start(); // begin the single shared Deriv connection
 });
