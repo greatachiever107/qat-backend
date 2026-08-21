@@ -124,7 +124,11 @@ export class DerivTradingSession extends EventEmitter {
     const proposalId = proposalResult.proposal?.id;
     if (!proposalId) throw new Error('Deriv did not return a proposal for this contract.');
 
-    const buyResult = await this._send({ buy: proposalId, price: stake });
+    // subscribe: 1 is essential here — without it, Deriv never pushes
+    // proposal_open_contract updates for this trade, so we'd never learn
+    // it settled (stats would stay frozen and nothing would tell the bot
+    // engine this contract is still open).
+    const buyResult = await this._send({ buy: proposalId, price: stake, subscribe: 1 });
     return buyResult.buy; // { contract_id, buy_price, payout, longcode, ... }
   }
 

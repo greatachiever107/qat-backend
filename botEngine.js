@@ -135,6 +135,7 @@ class UserBotRuntime {
     const now = Date.now();
     for (const [botId, b] of this.runningBots) {
       if (b.pausedForLoss) continue;
+      if (b.pendingContractIds.size > 0) continue; // never stack a new trade on top of one that hasn't settled yet
       if (now - b.lastDecisionAt < DECISION_INTERVAL_MS) continue;
       b.lastDecisionAt = now;
 
