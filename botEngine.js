@@ -29,7 +29,7 @@ export const BOT_DEFINITIONS = [
   { id: 'rise-runner', name: 'Rise Runner', family: 'rise-fall', side: 'rise', scope: 'single', description: 'Trades CALL on short-term upward momentum (SMA crossover).' },
   { id: 'fall-runner', name: 'Fall Runner', family: 'rise-fall', side: 'fall', scope: 'single', description: 'Trades PUT on short-term downward momentum (SMA crossover).' },
   { id: 'parity-scanner', name: 'Parity Scanner', family: 'even-odd', side: null, scope: 'multi-market', description: 'Scans every market each cycle and trades Even/Odd wherever the parity confidence is currently highest.' },
-  { id: 'apex-switcher', name: 'Apex Switcher', family: 'all', side: null, scope: 'multi-market-multi-family', description: 'Scans every market AND every contract family (Even/Odd, Matches/Differs, Over/Under, Rise/Fall) each cycle and trades whichever single opportunity currently has the highest displayed confidence.' },
+  { id: 'quantum-bot', name: 'Quantum Bot', family: 'all', side: null, scope: 'multi-market-multi-family', description: 'Scans every market AND every contract family (Even/Odd, Matches/Differs, Over/Under, Rise/Fall) each cycle and trades whichever single opportunity currently has the highest displayed confidence.' },
 ];
 
 const BOT_MAP = new Map(BOT_DEFINITIONS.map((b) => [b.id, b]));
@@ -224,7 +224,7 @@ function decideBestAcrossMarkets(config) {
   return best;
 }
 
-// Apex Switcher: the flagship bot. Builds one candidate list spanning
+// Quantum Bot: the flagship bot. Builds one candidate list spanning
 // every market and every contract family this cycle, then trades whichever
 // single candidate has the highest displayed confidence score right now.
 // This is a straightforward argmax over real, already-computed numbers —
