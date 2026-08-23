@@ -45,6 +45,7 @@ export class DerivTradingSession extends EventEmitter {
       this.ws.on('open', async () => {
         try {
           this.authorized = true;
+          console.log(`[derivTradingSession] connected — user=${this.userId} account=${this.accountId}`);
           const balanceResult = await this._send({ balance: 1, subscribe: 1 });
           this.balance = balanceResult.balance?.balance ?? null;
           resolve({ balance: this.balance });
@@ -74,12 +75,15 @@ export class DerivTradingSession extends EventEmitter {
       });
 
       this.ws.on('error', (err) => {
+        console.error(`[derivTradingSession] error — user=${this.userId} account=${this.accountId}:`, err.message);
         this.emit('error', err);
         reject(err);
       });
 
-      this.ws.on('close', () => {
+      this.ws.on('close', (code, reasonBuf) => {
         this.authorized = false;
+        const reason = reasonBuf ? reasonBuf.toString() : '';
+        console.warn(`[derivTradingSession] closed — user=${this.userId} account=${this.accountId} code=${code} reason="${reason}" wasIntentional=${this.closed}`);
         this.emit('close');
       });
     });
@@ -124,7 +128,7 @@ export class DerivTradingSession extends EventEmitter {
     const proposalId = proposalResult.proposal?.id;
     if (!proposalId) throw new Error('Deriv did not return a proposal for this contract.');
 
-    // subscribe: 1 is essential here � without it, Deriv never pushes
+    // subscribe: 1 is essential here — without it, Deriv never pushes
     // proposal_open_contract updates for this trade, so we'd never learn
     // it settled (stats would stay frozen and nothing would tell the bot
     // engine this contract is still open).

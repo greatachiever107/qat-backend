@@ -45,6 +45,8 @@ class UserBotRuntime {
     this.runningBots = new Map(); // botId -> { config, stake, symbol, dailyLossLimit, stats, lastDecisionAt }
     this.dayKey = new Date().toDateString();
     this.dailyLoss = 0;
+    this.lastConnectParams = null; // { accessToken, accountId, isVirtual, currency } — kept so tick() can self-heal a dropped connection
+    this.lastReconnectAttempt = 0;
   }
 
   resetDailyIfNeeded() {
@@ -57,6 +59,7 @@ class UserBotRuntime {
   }
 
   async ensureSession({ accessToken, accountId, isVirtual, currency }) {
+    this.lastConnectParams = { accessToken, accountId, isVirtual, currency }; // remembered so a dropped connection can be re-established automatically, without needing the user to click Stop/Start
     if (this.session && this.session.authorized) return this.session;
     this.session = new DerivTradingSession({ userId: this.userId, accessToken, accountId, isVirtual, currency });
     await this.session.connect();
@@ -130,7 +133,30 @@ class UserBotRuntime {
 
   async tick() {
     this.resetDailyIfNeeded();
-    if (!this.session || !this.session.authorized || this.runningBots.size === 0) return;
+    if (this.runningBots.size === 0) return;
+
+    if (!this.session || !this.session.authorized) {
+      // Connection dropped (network blip, Render restart, token issue, etc.)
+      // while bots are still supposed to be running. Previously this just
+      // returned silently forever, which is what caused the "frozen" bot —
+      // no new trades (safe), but no visible sign anything was wrong either.
+      // Retry at most once every 15s so a genuinely down connection doesn't
+      // spam reconnect attempts or logs.
+      const now = Date.now();
+      if (now - this.lastReconnectAttempt < 15000) return;
+      this.lastReconnectAttempt = now;
+
+      if (!this.lastConnectParams) return; // never had a session to begin with — nothing to reconnect to
+
+      try {
+        console.warn(`[bots] reconnecting dropped session — user=${this.userId}`);
+        await this.ensureSession(this.lastConnectParams);
+        bus.emit('botReconnected', { userId: this.userId });
+      } catch (err) {
+        bus.emit('botError', { userId: this.userId, botId: null, message: `Connection to Deriv dropped and could not be restored automatically: ${err.message}` });
+        return;
+      }
+    }
 
     const now = Date.now();
     for (const [botId, b] of this.runningBots) {

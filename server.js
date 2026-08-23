@@ -355,6 +355,7 @@ botBus.on('tradePlaced', (payload) => sendToUser(payload.userId, { type: 'bot:tr
 botBus.on('trade', (payload) => sendToUser(payload.userId, { type: 'bot:trade', ...payload }));
 botBus.on('botError', (payload) => sendToUser(payload.userId, { type: 'bot:error', ...payload }));
 botBus.on('botPaused', (payload) => sendToUser(payload.userId, { type: 'bot:paused', ...payload }));
+botBus.on('botReconnected', (payload) => sendToUser(payload.userId, { type: 'bot:reconnected', ...payload }));
 
 bus.on('status', (status) => broadcast({ type: 'status', status }));
 bus.on('markets', (snapshots) => broadcast({ type: 'snapshot', markets: snapshots }));
