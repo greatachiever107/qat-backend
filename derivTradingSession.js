@@ -48,6 +48,17 @@ export class DerivTradingSession extends EventEmitter {
           console.log(`[derivTradingSession] connected — user=${this.userId} account=${this.accountId}`);
           const balanceResult = await this._send({ balance: 1, subscribe: 1 });
           this.balance = balanceResult.balance?.balance ?? null;
+          // Heartbeat: keeps the connection from ever going quiet long enough
+          // to hit an idle-connection timeout (this is what was causing the
+          // periodic code-1006 disconnects — nothing to do with Deriv or
+          // this app's logic, just network infrastructure cleaning up
+          // silent sockets). `ping` is Deriv's own lightweight keepalive
+          // request, so this doesn't cost a real API call.
+          this.heartbeatTimer = setInterval(() => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+              this._send({ ping: 1 }).catch(() => {}); // a failed ping just means the connection is already dying — the close handler deals with that
+            }
+          }, 30000);
           resolve({ balance: this.balance });
         } catch (err) {
           reject(err);
@@ -82,6 +93,7 @@ export class DerivTradingSession extends EventEmitter {
 
       this.ws.on('close', (code, reasonBuf) => {
         this.authorized = false;
+        if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
         const reason = reasonBuf ? reasonBuf.toString() : '';
         console.warn(`[derivTradingSession] closed — user=${this.userId} account=${this.accountId} code=${code} reason="${reason}" wasIntentional=${this.closed}`);
         this.emit('close');
