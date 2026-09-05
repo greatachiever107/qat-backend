@@ -222,7 +222,7 @@ app.get('/api/bots/status', async (req, res) => {
 app.post('/api/bots/:id/start', async (req, res) => {
   const auth = await requireAuth(req, res, { requireSubscription: true });
   if (!auth) return;
-  const { stake, symbol, dailyLossLimit } = req.body || {};
+  const { stake, symbol, dailyLossLimit, fastPeriod, slowPeriod } = req.body || {};
   try {
     const account = await getDerivAccount(auth.user.id);
     if (!account) {
@@ -232,7 +232,7 @@ app.post('/api/bots/:id/start', async (req, res) => {
     const accessToken = await getValidAccessToken(auth.user.id); // auto-refreshes if needed
     const rt = getRuntime(auth.user.id);
     await rt.ensureSession({ accessToken, accountId: account.accountId, isVirtual: account.isVirtual, currency: account.currency });
-    rt.startBot(req.params.id, { stake: Number(stake), symbol, dailyLossLimit: dailyLossLimit ? Number(dailyLossLimit) : 0 });
+    rt.startBot(req.params.id, { stake: Number(stake), symbol, dailyLossLimit: dailyLossLimit ? Number(dailyLossLimit) : 0, fastPeriod, slowPeriod });
     startBotLoop();
     res.json({ started: true, running: rt.getStatus() });
   } catch (err) {

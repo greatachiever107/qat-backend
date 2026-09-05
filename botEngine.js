@@ -4,18 +4,27 @@
 // see their file headers. On Deriv's digit-based contracts in particular,
 // those engines are explicit that there is no real edge on genuinely
 // random data; "confidence" below is a display score, not a probability
-// of winning. Bot #10 picks whichever candidate currently has the
+// of winning. Quantum Bot picks whichever candidate currently has the
 // *highest displayed confidence score*, which is a real, defined
 // selection rule — it is not a guarantee that opportunity is actually
 // more likely to win.
+//
+// Trend Caller is the exception to "wired to the analysis your engines
+// already compute" — it's deliberately standalone, using
+// priceTrendEngine.js instead. See that file's header for why.
 import { EventEmitter } from 'events';
 import { markets, getLatestSignals, getPriceHistory } from './derivClient.js';
 import { runMomentumCycle } from './momentumEngine.js';
+import { runPriceTrendCycle } from './priceTrendEngine.js';
 import { DerivTradingSession } from './derivTradingSession.js';
 
 const DECISION_INTERVAL_MS = 5000; // one decision pass per bot per cycle — avoids re-entering on every single tick
 const DEFAULT_DURATION_TICKS = 5;
 const DEFAULT_SYMBOL = 'R_100'; // used by single-market bots unless the user picks another
+const DEFAULT_FAST_PERIOD = 5;
+const DEFAULT_SLOW_PERIOD = 20;
+const MIN_PERIOD = 2;
+const MAX_PERIOD = 100; // bounded by derivClient.js's PRICE_BUFFER_MAX — a slower period than this can never have enough buffered ticks
 
 export const bus = new EventEmitter();
 
@@ -26,13 +35,20 @@ export const BOT_DEFINITIONS = [
   { id: 'differ-guard', name: 'Differ Guard', family: 'matches-differs', side: 'differs', scope: 'single', description: 'Trades DIGITDIFF on the current bottom-ranked digit.' },
   { id: 'over-rider', name: 'Over Rider', family: 'over-under', side: 'over', scope: 'single', description: 'Trades DIGITOVER 5 whenever the digit distribution leans high.' },
   { id: 'under-rider', name: 'Under Rider', family: 'over-under', side: 'under', scope: 'single', description: 'Trades DIGITUNDER 5 whenever the digit distribution leans low.' },
-  { id: 'rise-runner', name: 'Rise Runner', family: 'rise-fall', side: 'rise', scope: 'single', description: 'Trades CALL on short-term upward momentum (SMA crossover).' },
-  { id: 'fall-runner', name: 'Fall Runner', family: 'rise-fall', side: 'fall', scope: 'single', description: 'Trades PUT on short-term downward momentum (SMA crossover).' },
+  { id: 'rise-runner', name: 'Rise Runner', family: 'rise-fall', side: 'rise', scope: 'single', description: 'Trades CALL on short-term upward momentum (SMA crossover, tunable periods).' },
+  { id: 'fall-runner', name: 'Fall Runner', family: 'rise-fall', side: 'fall', scope: 'single', description: 'Trades PUT on short-term downward momentum (SMA crossover, tunable periods).' },
   { id: 'parity-scanner', name: 'Parity Scanner', family: 'even-odd', side: null, scope: 'multi-market', description: 'Scans every market each cycle and trades Even/Odd wherever the parity confidence is currently highest.' },
   { id: 'quantum-bot', name: 'Quantum Bot', family: 'all', side: null, scope: 'multi-market-multi-family', description: 'Scans every market AND every contract family (Even/Odd, Matches/Differs, Over/Under, Rise/Fall) each cycle and trades whichever single opportunity currently has the highest displayed confidence.' },
+  { id: 'trend-caller', name: 'Trend Caller', family: 'experimental', side: null, scope: 'single', description: 'Experimental: bets Even/Odd based on live price momentum direction instead of digit frequency history — a standalone, untested hypothesis, not connected to the other bots\' analysis.' },
 ];
 
 const BOT_MAP = new Map(BOT_DEFINITIONS.map((b) => [b.id, b]));
+
+function clampPeriod(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < MIN_PERIOD || n > MAX_PERIOD) return fallback;
+  return Math.round(n);
+}
 
 // One BotRuntime per (userId) — owns that user's trading session and the
 // state of whichever bots they have running. Kept per-user rather than
@@ -95,7 +111,7 @@ class UserBotRuntime {
     }
   }
 
-  startBot(botId, { stake, symbol, dailyLossLimit }) {
+  startBot(botId, { stake, symbol, dailyLossLimit, fastPeriod, slowPeriod }) {
     const config = BOT_MAP.get(botId);
     if (!config) throw new Error(`Unknown bot: ${botId}`);
     if (!stake || stake <= 0) throw new Error('Stake must be a positive number.');
@@ -104,6 +120,10 @@ class UserBotRuntime {
       stake,
       symbol: symbol || DEFAULT_SYMBOL,
       dailyLossLimit: dailyLossLimit || 0,
+      // Only meaningful for the rise-fall family, but harmless to store on
+      // every bot — decideSingleMarket only reads these for that family.
+      fastPeriod: clampPeriod(fastPeriod, DEFAULT_FAST_PERIOD),
+      slowPeriod: clampPeriod(slowPeriod, DEFAULT_SLOW_PERIOD),
       pausedForLoss: false,
       stats: { trades: 0, wins: 0, losses: 0, pnl: 0 },
       lastDecisionAt: 0,
@@ -126,6 +146,8 @@ class UserBotRuntime {
       symbol: b.symbol,
       stake: b.stake,
       dailyLossLimit: b.dailyLossLimit,
+      fastPeriod: b.fastPeriod,
+      slowPeriod: b.slowPeriod,
       pausedForLoss: b.pausedForLoss,
       stats: b.stats,
     }));
@@ -166,7 +188,7 @@ class UserBotRuntime {
       b.lastDecisionAt = now;
 
       try {
-        const decision = decideForBot(b.config, b.symbol);
+        const decision = decideForBot(b.config, b.symbol, b);
         if (!decision) continue;
         const result = await this.session.buyContract({
           side: decision.side,
@@ -200,15 +222,18 @@ class UserBotRuntime {
 }
 
 // Returns { side, symbol, barrier?, confidence } or null if there's not
-// yet enough data for this market to decide.
-function decideForBot(config, symbol) {
-  if (config.scope === 'single') return decideSingleMarket(config, symbol);
+// yet enough data for this market to decide. botState carries per-bot
+// runtime settings (currently only fastPeriod/slowPeriod, used by the
+// rise-fall family) — optional, so existing call sites without it still
+// work with default periods.
+function decideForBot(config, symbol, botState) {
+  if (config.scope === 'single') return decideSingleMarket(config, symbol, botState);
   if (config.scope === 'multi-market') return decideBestAcrossMarkets(config);
   if (config.scope === 'multi-market-multi-family') return decideApex();
   return null;
 }
 
-function decideSingleMarket(config, symbol) {
+function decideSingleMarket(config, symbol, botState) {
   const signals = getLatestSignals(symbol);
   if (config.family === 'even-odd') {
     if (!signals.parity) return null;
@@ -228,9 +253,17 @@ function decideSingleMarket(config, symbol) {
     return { side: config.side, symbol, barrier: signals.overUnder.threshold, confidence: signals.overUnder.confidence };
   }
   if (config.family === 'rise-fall') {
-    const momentum = runMomentumCycle(symbol, getPriceHistory(symbol));
+    const fastPeriod = botState?.fastPeriod ?? DEFAULT_FAST_PERIOD;
+    const slowPeriod = botState?.slowPeriod ?? DEFAULT_SLOW_PERIOD;
+    const momentum = runMomentumCycle(symbol, getPriceHistory(symbol), fastPeriod, slowPeriod);
     if (!momentum.ready || momentum.side !== config.side) return null;
     return { side: config.side, symbol, confidence: momentum.confidence };
+  }
+  if (config.family === 'experimental') {
+    // Trend Caller — standalone hypothesis, see priceTrendEngine.js.
+    const trend = runPriceTrendCycle(symbol, getPriceHistory(symbol));
+    if (!trend.ready) return null;
+    return { side: trend.side, symbol, confidence: trend.confidence };
   }
   return null;
 }

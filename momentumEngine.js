@@ -10,8 +10,8 @@
 // leaning over the last few ticks, nothing more, and it will whipsaw in
 // choppy conditions like any SMA crossover does.
 
-const FAST_PERIOD = 5;
-const SLOW_PERIOD = 20;
+const DEFAULT_FAST_PERIOD = 5;
+const DEFAULT_SLOW_PERIOD = 20;
 
 function sma(values, period) {
   if (values.length < period) return null;
@@ -20,9 +20,17 @@ function sma(values, period) {
 }
 
 // prices: array of recent quotes (numbers), most recent last.
-export function runMomentumCycle(symbol, prices) {
-  const fast = sma(prices, FAST_PERIOD);
-  const slow = sma(prices, SLOW_PERIOD);
+// fastPeriod/slowPeriod: optional, user-tunable sensitivity — a shorter
+// fast period (or a fast/slow pair closer together) reacts to smaller,
+// more recent price moves, giving more entries but more noise/whipsaw; a
+// longer pair is steadier but slower to react and needs more buffered
+// ticks before it's "ready". Defaults match the original fixed 5/20
+// behavior. Bounded by how much price history derivClient.js actually
+// keeps (PRICE_BUFFER_MAX = 100) — a slowPeriod above that can never
+// reach `ready: true`.
+export function runMomentumCycle(symbol, prices, fastPeriod = DEFAULT_FAST_PERIOD, slowPeriod = DEFAULT_SLOW_PERIOD) {
+  const fast = sma(prices, fastPeriod);
+  const slow = sma(prices, slowPeriod);
 
   if (fast === null || slow === null) {
     return { symbol, timestamp: Date.now(), ready: false, side: null, confidence: 0, sampleSize: prices.length };
